@@ -70,6 +70,7 @@ jobs:
           PY
 
           sed -i 's/ios: true/ios: false/' pubspec.yaml
+          sed -i 's/const SnackBar(/SnackBar(/g' lib/screens/settings_screen.dart
           flutter pub get
           dart run flutter_launcher_icons
           flutter build apk --release --no-tree-shake-icons
