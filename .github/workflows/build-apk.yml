@@ -45,6 +45,7 @@ jobs:
             flutter create --platforms=android --org com.ps313.lounge .
             cp /tmp/custom_manifest.xml android/app/src/main/AndroidManifest.xml
           fi
+          sed -i 's/ios: true/ios: false/' pubspec.yaml
           flutter pub get
           dart run flutter_launcher_icons
           flutter build apk --release
