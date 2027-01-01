@@ -1,0 +1,57 @@
+name: Build PS-313 APK from ZIP
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Extract ZIP automatically
+        run: |
+          ZIP_FILE=$(ls *.zip | head -n 1)
+          echo "Found zip: $ZIP_FILE"
+          rm -rf build_app
+          mkdir -p build_app
+          unzip -o "$ZIP_FILE" -d build_app
+          if [ -d build_app/ps_lounge_flutter ]; then
+            mv build_app/ps_lounge_flutter/* build_app/
+            rm -rf build_app/ps_lounge_flutter
+          fi
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+          cache: true
+
+      - name: Generate Android files, icon & build APK
+        working-directory: build_app
+        run: |
+          if [ ! -f android/gradlew ]; then
+            cp android/app/src/main/AndroidManifest.xml /tmp/custom_manifest.xml
+            flutter create --platforms=android --org com.ps313.lounge .
+            cp /tmp/custom_manifest.xml android/app/src/main/AndroidManifest.xml
+          fi
+          flutter pub get
+          dart run flutter_launcher_icons
+          flutter build apk --release
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: PS-313-APK
+          path: build_app/build/app/outputs/flutter-apk/app-release.apk
+          retention-days: 30
