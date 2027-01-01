@@ -16,7 +16,6 @@ jobs:
       - name: Extract ZIP automatically
         run: |
           ZIP_FILE=$(ls *.zip | head -n 1)
-          echo "Found zip: $ZIP_FILE"
           rm -rf build_app
           mkdir -p build_app
           unzip -o "$ZIP_FILE" -d build_app
@@ -37,7 +36,7 @@ jobs:
           channel: 'stable'
           cache: true
 
-      - name: Generate Android files, enable desugaring, icon & build APK
+      - name: Generate Android files, fix R8 & desugaring, build APK
         working-directory: build_app
         run: |
           if [ ! -f android/gradlew ]; then
@@ -54,24 +53,26 @@ jobs:
               s = open(kts).read()
               if "isCoreLibraryDesugaringEnabled" not in s:
                   s = re.sub(r'(compileOptions\s*\{)', r'\1\n        isCoreLibraryDesugaringEnabled = true', s, count=1)
+              if "isMinifyEnabled" not in s:
+                  s = re.sub(r'(getByName\("release"\)\s*\{)', r'\1\n            isMinifyEnabled = false\n            isShrinkResources = false', s, count=1)
               if "desugar_jdk_libs" not in s:
                   s += '\ndependencies {\n    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")\n}\n'
               open(kts, "w").write(s)
-              print("Patched build.gradle.kts")
           elif os.path.exists(groovy):
               s = open(groovy).read()
               if "coreLibraryDesugaringEnabled" not in s:
                   s = re.sub(r'(compileOptions\s*\{)', r'\1\n        coreLibraryDesugaringEnabled true', s, count=1)
+              if "minifyEnabled" not in s:
+                  s = re.sub(r'(release\s*\{)', r'\1\n            minifyEnabled false\n            shrinkResources false', s, count=1)
               if "desugar_jdk_libs" not in s:
                   s += "\ndependencies {\n    coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.4'\n}\n"
               open(groovy, "w").write(s)
-              print("Patched build.gradle")
           PY
 
           sed -i 's/ios: true/ios: false/' pubspec.yaml
           flutter pub get
           dart run flutter_launcher_icons
-          flutter build apk --release
+          flutter build apk --release --no-tree-shake-icons
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
