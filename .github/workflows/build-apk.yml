@@ -36,7 +36,7 @@ jobs:
           channel: 'stable'
           cache: true
 
-      - name: Generate Android files, fix Foreground Service crash & build APK
+      - name: Generate Android files, enable Chronometer & build APK
         working-directory: build_app
         run: |
           if [ ! -f android/gradlew ]; then
@@ -70,7 +70,7 @@ jobs:
                   s += "\ndependencies {\n    coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.4'\n}\n"
               open(groovy, "w").write(s)
 
-          # 2. Safe patch in LoungeTimerService.kt so stopSelf never crashes Android 8+
+          # 2. Patch LoungeTimerService.kt: safe stopSelf + native OS countdown Chronometer
           svc = "android/app/src/main/kotlin/com/ps313/lounge/LoungeTimerService.kt"
           if os.path.exists(svc):
               st = open(svc).read()
@@ -79,6 +79,36 @@ jobs:
                   "try {\n                            startForeground(FG_NOTIF_ID, buildForegroundNotification(0, null, System.currentTimeMillis()))\n                            stopForeground(STOP_FOREGROUND_REMOVE)\n                        } catch (_: Exception) {}\n                        stopSelf()",
                   1
               )
+              old_fg = """        val remainText = if (next != null) {
+                  val sec = ((next.endAtMs - nowMs).coerceAtLeast(0L) / 1000L)
+                  val h = sec / 3600
+                  val m = (sec % 3600) / 60
+                  val s = sec % 60
+                  val clock = String.format("%02d:%02d:%02d", h, m, s)
+                  "الأقرب: ${next.name} (متبقي $clock)"
+              } else {
+                  "المؤقتات شغالة بدون إنترنت"
+              }"""
+              new_fg = """        val remainText = if (next != null) {
+                  "الأقرب للانتهاء: ${next.name}"
+              } else {
+                  "المؤقتات شغالة بدون إنترنت"
+              }"""
+              if old_fg in st:
+                  st = st.replace(old_fg, new_fg)
+              anchor = '            .setOnlyAlertOnce(true)'
+              chrono = '''            .setOnlyAlertOnce(true)
+
+          if (next != null) {
+              builder.setShowWhen(true)
+              builder.setWhen(next.endAtMs)
+              builder.setUsesChronometer(true)
+              if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                  builder.setChronometerCountDown(true)
+              }
+          }'''
+              if "setChronometerCountDown" not in st and anchor in st:
+                  st = st.replace(anchor, chrono, 1)
               open(svc, "w").write(st)
 
           # 3. Safe MainActivity.kt: NEVER call startForegroundService when timers list is empty!
