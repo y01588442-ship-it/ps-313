@@ -36,7 +36,7 @@ jobs:
           channel: 'stable'
           cache: true
 
-      - name: Generate Android files, fix R8 & desugaring, build APK
+      - name: Generate Android files, wire Foreground Service & build APK
         working-directory: build_app
         run: |
           if [ ! -f android/gradlew ]; then
@@ -46,7 +46,9 @@ jobs:
           fi
 
           python3 - << 'PY'
-          import os, re
+          import os, re, glob
+
+          # 1. Patch build.gradle(.kts) for desugaring & safe release build
           kts = "android/app/build.gradle.kts"
           groovy = "android/app/build.gradle"
           if os.path.exists(kts):
@@ -67,6 +69,84 @@ jobs:
               if "desugar_jdk_libs" not in s:
                   s += "\ndependencies {\n    coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.4'\n}\n"
               open(groovy, "w").write(s)
+
+          # 2. Wire generated MainActivity.kt to com.ps313.lounge.LoungeTimerService
+          matches = glob.glob("android/app/src/main/kotlin/**/MainActivity.kt", recursive=True)
+          if matches:
+              ma = matches[0]
+              orig = open(ma).read()
+              pkg_match = re.search(r'^package\s+([^\s]+)', orig, re.MULTILINE)
+              pkg_line = pkg_match.group(0) if pkg_match else "package com.ps313.lounge"
+              code = f"""{pkg_line}
+
+          import android.content.Intent
+          import android.os.Build
+          import com.ps313.lounge.LoungeTimerService
+          import io.flutter.embedding.android.FlutterActivity
+          import io.flutter.embedding.engine.FlutterEngine
+          import io.flutter.plugin.common.MethodChannel
+
+          class MainActivity : FlutterActivity() {{
+              private val CHANNEL = "com.ps313.lounge/timer_service"
+
+              override fun configureFlutterEngine(flutterEngine: FlutterEngine) {{
+                  super.configureFlutterEngine(flutterEngine)
+                  MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL).setMethodCallHandler {{ call, result ->
+                      when (call.method) {{
+                          "syncTimers" -> {{
+                              val json = call.argument<String>("timersJson") ?: "[]"
+                              val playSound = call.argument<Boolean>("playSound") ?: true
+                              val intent = Intent(this, LoungeTimerService::class.java).apply {{
+                                  action = LoungeTimerService.ACTION_SYNC
+                                  putExtra(LoungeTimerService.EXTRA_TIMERS_JSON, json)
+                                  putExtra(LoungeTimerService.EXTRA_PLAY_SOUND, playSound)
+                              }}
+                              startSvc(intent)
+                              result.success(true)
+                          }}
+                          "stopAlarm" -> {{
+                              val intent = Intent(this, LoungeTimerService::class.java).apply {{
+                                  action = LoungeTimerService.ACTION_STOP_ALARM
+                              }}
+                              startService(intent)
+                              result.success(true)
+                          }}
+                          "testAlarm10s" -> {{
+                              val intent = Intent(this, LoungeTimerService::class.java).apply {{
+                                  action = LoungeTimerService.ACTION_TEST_10S
+                              }}
+                              startSvc(intent)
+                              result.success(true)
+                          }}
+                          "testAlarmNow" -> {{
+                              val endAt = System.currentTimeMillis() + 500L
+                              val json = "[{{\\"id\\":9999,\\"name\\":\\"اختبار الصافرة\\",\\"endAtMs\\":$endAt}}]"
+                              val intent = Intent(this, LoungeTimerService::class.java).apply {{
+                                  action = LoungeTimerService.ACTION_SYNC
+                                  putExtra(LoungeTimerService.EXTRA_TIMERS_JSON, json)
+                                  putExtra(LoungeTimerService.EXTRA_PLAY_SOUND, true)
+                              }}
+                              startSvc(intent)
+                              result.success(true)
+                          }}
+                          else -> result.notImplemented()
+                      }}
+                  }}
+              }}
+
+              private fun startSvc(intent: Intent) {{
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {{
+                      startForegroundService(intent)
+                  }} else {{
+                      startService(intent)
+                  }}
+              }}
+          }}
+          """
+              # Remove extra indentation from f-string block
+              clean = "\n".join(line[10:] if line.startswith("          ") else line for line in code.splitlines())
+              open(ma, "w").write(clean + "\n")
+              print("Wired MainActivity.kt:", ma)
           PY
 
           sed -i 's/ios: true/ios: false/' pubspec.yaml
