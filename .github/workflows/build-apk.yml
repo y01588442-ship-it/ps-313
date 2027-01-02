@@ -36,7 +36,7 @@ jobs:
           channel: 'stable'
           cache: true
 
-      - name: Generate Android files, wire Foreground Service & build APK
+      - name: Generate Android files, fix Foreground Service crash & build APK
         working-directory: build_app
         run: |
           if [ ! -f android/gradlew ]; then
@@ -70,7 +70,18 @@ jobs:
                   s += "\ndependencies {\n    coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.4'\n}\n"
               open(groovy, "w").write(s)
 
-          # 2. Wire generated MainActivity.kt to com.ps313.lounge.LoungeTimerService
+          # 2. Safe patch in LoungeTimerService.kt so stopSelf never crashes Android 8+
+          svc = "android/app/src/main/kotlin/com/ps313/lounge/LoungeTimerService.kt"
+          if os.path.exists(svc):
+              st = open(svc).read()
+              st = st.replace(
+                  "stopForeground(STOP_FOREGROUND_REMOVE)\n                        stopSelf()",
+                  "try {\n                            startForeground(FG_NOTIF_ID, buildForegroundNotification(0, null, System.currentTimeMillis()))\n                            stopForeground(STOP_FOREGROUND_REMOVE)\n                        } catch (_: Exception) {}\n                        stopSelf()",
+                  1
+              )
+              open(svc, "w").write(st)
+
+          # 3. Safe MainActivity.kt: NEVER call startForegroundService when timers list is empty!
           matches = glob.glob("android/app/src/main/kotlin/**/MainActivity.kt", recursive=True)
           if matches:
               ma = matches[0]
@@ -94,21 +105,27 @@ jobs:
                   MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL).setMethodCallHandler {{ call, result ->
                       when (call.method) {{
                           "syncTimers" -> {{
-                              val json = call.argument<String>("timersJson") ?: "[]"
+                              val json = (call.argument<String>("timersJson") ?: "[]").trim()
                               val playSound = call.argument<Boolean>("playSound") ?: true
                               val intent = Intent(this, LoungeTimerService::class.java).apply {{
                                   action = LoungeTimerService.ACTION_SYNC
                                   putExtra(LoungeTimerService.EXTRA_TIMERS_JSON, json)
                                   putExtra(LoungeTimerService.EXTRA_PLAY_SOUND, playSound)
                               }}
-                              startSvc(intent)
+                              if (json == "[]" || json.isEmpty()) {{
+                                  try {{ stopService(intent) }} catch (_: Exception) {{}}
+                              }} else {{
+                                  startSvc(intent)
+                              }}
                               result.success(true)
                           }}
                           "stopAlarm" -> {{
-                              val intent = Intent(this, LoungeTimerService::class.java).apply {{
-                                  action = LoungeTimerService.ACTION_STOP_ALARM
-                              }}
-                              startService(intent)
+                              try {{
+                                  val intent = Intent(this, LoungeTimerService::class.java).apply {{
+                                      action = LoungeTimerService.ACTION_STOP_ALARM
+                                  }}
+                                  startService(intent)
+                              }} catch (_: Exception) {{}}
                               result.success(true)
                           }}
                           "testAlarm10s" -> {{
@@ -135,18 +152,18 @@ jobs:
               }}
 
               private fun startSvc(intent: Intent) {{
-                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {{
-                      startForegroundService(intent)
-                  }} else {{
-                      startService(intent)
-                  }}
+                  try {{
+                      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {{
+                          startForegroundService(intent)
+                      }} else {{
+                          startService(intent)
+                      }}
+                  }} catch (_: Exception) {{}}
               }}
           }}
           """
-              # Remove extra indentation from f-string block
               clean = "\n".join(line[10:] if line.startswith("          ") else line for line in code.splitlines())
               open(ma, "w").write(clean + "\n")
-              print("Wired MainActivity.kt:", ma)
           PY
 
           sed -i 's/ios: true/ios: false/' pubspec.yaml
